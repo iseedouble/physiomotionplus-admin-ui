@@ -8,9 +8,7 @@
         {{ care.t('Messages', 'Messages') }}
       </h1>
       <p class="mt-2 text-sm text-muted">
-        {{ care.t('Private comments from your clients. Refresh to check for new
-        messages.', 'Les commentaires privés de vos clients. Actualisez pour
-        voir les nouveaux messages.') }}
+        {{ care.t('Private comments from your clients update automatically while this page is open.', 'Les commentaires privés de vos clients s’actualisent lorsque cette page est ouverte.') }}
       </p>
     </div>
     <button
@@ -107,9 +105,8 @@
           {{ loading() ? care.t('Loading messages…', 'Chargement des messages…')
           : search() ? care.t('No matching conversations.', 'Aucune conversation
           correspondante.') : care.t('No video comments yet. Client comments
-          will appear here after you refresh.', 'Aucun commentaire sur les
-          vidéos pour le moment. Les commentaires apparaîtront ici après
-          actualisation.') }}
+          will appear here.', 'Aucun commentaire sur les
+          vidéos pour le moment. Les commentaires apparaîtront ici.') }}
         </p>
         }
       </div>

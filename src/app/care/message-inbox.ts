@@ -47,6 +47,8 @@ export class MessageInbox {
     );
   });
   private generation = 0;
+  private inboxSignal?: AbortSignal;
+  private refreshQueued = false;
 
   constructor() {
     effect((onCleanup) => {
@@ -58,21 +60,35 @@ export class MessageInbox {
       this.loading.set(false);
       this.refreshed.set(false);
       this.error.set("");
+      this.refreshQueued = false;
+      const controller = new AbortController();
+      this.inboxSignal = controller.signal;
       onCleanup(() => {
+        controller.abort();
         this.generation++;
       });
-      if (user) untracked(() => void this.load(false, generation));
+      if (user) untracked(() => {
+        void this.load(false, generation);
+        void this.care.watchInbox(controller.signal, () => void this.load(false, generation));
+      });
     });
   }
 
   async load(more = false, generation = this.generation): Promise<void> {
-    if (this.loading()) return;
+    if (generation !== this.generation || this.inboxSignal?.aborted) return;
+    if (this.loading()) {
+      if (!more) this.refreshQueued = true;
+      return;
+    }
     this.loading.set(true);
     this.error.set("");
     const after = more ? this.cursor() : "";
     try {
       const page = await this.care.request<InboxPage>(
         "/inbox" + (after ? "?after=" + encodeURIComponent(after) : ""),
+        "GET",
+        undefined,
+        this.inboxSignal,
       );
       if (generation !== this.generation) return;
       this.items.update((old) =>
@@ -86,7 +102,13 @@ export class MessageInbox {
       if (generation === this.generation)
         this.error.set(this.care.error(error));
     } finally {
-      if (generation === this.generation) this.loading.set(false);
+      if (generation === this.generation) {
+        this.loading.set(false);
+        if (this.refreshQueued) {
+          this.refreshQueued = false;
+          void this.load(false, generation);
+        }
+      }
     }
   }
 

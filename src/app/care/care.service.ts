@@ -157,15 +157,46 @@ export class CareService {
       "Impossible de terminer la demande. Veuillez réessayer.",
     );
   }
-  async *conversationUpdates(
-    id: string,
-    signal: AbortSignal,
-  ): AsyncGenerator<number | "closed"> {
+  conversationUpdates(id: string, signal: AbortSignal): AsyncGenerator<number | "closed"> {
+    return this.updates(`/threads/${encodeURIComponent(id)}/updates`, signal);
+  }
+
+  async watchInbox(signal: AbortSignal, refresh: () => void): Promise<void> {
+    let version: number | undefined;
+    let delay = 1_000;
+    while (!signal.aborted) {
+      try {
+        for await (const update of this.updates("/inbox/updates", signal)) {
+          if (signal.aborted || update === "closed") return;
+          delay = 1_000;
+          if (update !== version) {
+            version = update;
+            refresh();
+          }
+        }
+      } catch (failure) {
+        if (failure instanceof CareError && [401, 403, 404].includes(failure.status)) return;
+      }
+      if (signal.aborted) return;
+      await new Promise<void>((resolve) => {
+        const finish = () => {
+          window.clearTimeout(timer);
+          signal.removeEventListener("abort", finish);
+          resolve();
+        };
+        const timer = window.setTimeout(finish, delay);
+        signal.addEventListener("abort", finish, { once: true });
+      });
+      delay = Math.min(delay * 2, 30_000);
+    }
+  }
+
+  private async *updates(path: string, signal: AbortSignal): AsyncGenerator<number | "closed"> {
     const user = firebaseAuth.currentUser;
     if (!user) throw new CareError(401);
     const token = await user.getIdToken();
     if (firebaseAuth.currentUser?.uid !== user.uid) throw new CareError(401);
-    const response = await fetch(this.base + `/threads/${encodeURIComponent(id)}/updates`, {
+    const response = await fetch(this.base + path, {
       headers: { Authorization: `Bearer ${token}`, Accept: "text/event-stream" },
       cache: "no-store",
       signal,
