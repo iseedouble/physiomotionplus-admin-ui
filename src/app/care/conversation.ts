@@ -14,6 +14,17 @@ import { ButtonModule } from "primeng/button";
 import { TextareaModule } from "primeng/textarea";
 import { CareService, CareError, CareMessage } from "./care.service";
 
+type ConversationSession = {
+  id: string;
+  controller: AbortController;
+  cursor: number | null;
+  syncing: boolean;
+  queued: boolean;
+  target: number;
+};
+
+const pageSize = 50;
+
 @Component({
   selector: "app-care-conversation",
   imports: [FormsModule, ButtonModule, TextareaModule, DatePipe],
@@ -34,7 +45,7 @@ import { CareService, CareError, CareMessage } from "./care.service";
         </h2>
         <div class="flex items-center gap-2">
           <span class="text-xs text-muted" role="status">{{ status() }}</span>
-          <button pButton text type="button" (click)="refreshMessages()">
+          <button pButton text type="button" [disabled]="closed()" (click)="refreshMessages()">
             {{ care.t("Refresh", "Actualiser") }}
           </button>
         </div>
@@ -42,8 +53,8 @@ import { CareService, CareError, CareMessage } from "./care.service";
       <p class="text-sm text-muted">
         {{
           care.t(
-            "Visible only to you and your connected physio or client. Use Refresh to see new replies.",
-            "Visible uniquement par vous et votre physiothérapeute ou client connecté. Actualisez pour voir les nouvelles réponses."
+            "Visible only to you and your connected physio or client.",
+            "Visible uniquement par vous et votre physiothérapeute ou client connecté."
           )
         }}
       </p>
@@ -145,12 +156,12 @@ export class Conversation {
   readonly loadingOlder = signal(false);
   private pending: { id: string; body: string } | null = null;
   private generation = 0;
-  private refreshSerial = 0;
+  private session: ConversationSession | null = null;
   constructor() {
     effect((onCleanup) => {
       const id = this.threadId();
-      this.care.auth.user();
-      const generation = ++this.generation;
+      const user = this.care.auth.user();
+      this.generation++;
       this.messages.set([]);
       this.draft.set("");
       this.pending = null;
@@ -159,41 +170,125 @@ export class Conversation {
       this.hasOlder.set(false);
       this.sending.set(false);
       this.loadingOlder.set(false);
+      if (!user || !id) return;
+
+      const session: ConversationSession = {
+        id,
+        controller: new AbortController(),
+        cursor: null,
+        syncing: false,
+        queued: false,
+        target: 0,
+      };
+      this.session = session;
       onCleanup(() => {
+        session.controller.abort();
+        this.session = null;
         this.generation++;
       });
-      untracked(() => void this.refreshMessages(generation, id));
+
+      untracked(() => {
+        void this.refreshMessages(session);
+        void this.watchUpdates(session);
+      });
     });
   }
-  async refreshMessages(
-    generation = this.generation,
-    id = this.threadId(),
-  ): Promise<void> {
-    const serial = ++this.refreshSerial;
+  async refreshMessages(session = this.session): Promise<void> {
+    if (!session || !this.isCurrent(session)) return;
+    session.queued = true;
+    if (session.syncing) return;
+
+    session.syncing = true;
     this.status.set(this.care.t("Updating…", "Mise à jour…"));
     try {
-      const list = await this.care.request<CareMessage[]>(
-        `/threads/${encodeURIComponent(id)}/messages`,
-      );
-      if (generation !== this.generation || serial !== this.refreshSerial)
-        return;
-      this.merge(list);
-      if (list.length === 50) this.hasOlder.set(true);
+      while (session.queued && this.isCurrent(session)) {
+        session.queued = false;
+        const initial = session.cursor === null;
+        const path = `/threads/${encodeURIComponent(session.id)}/messages`;
+        const list = await this.care.request<CareMessage[]>(
+          initial ? path : `${path}?after=${session.cursor}`,
+          "GET",
+          undefined,
+          session.controller.signal,
+        );
+        if (!this.isCurrent(session)) return;
+        this.merge(list);
+        session.cursor = Math.max(session.cursor ?? 0, ...list.map((message) => message.sequence));
+        if (initial) this.hasOlder.set(list.length === pageSize);
+        if ((!initial && list.length === pageSize) || (initial && session.target > session.cursor)) {
+          session.queued = true;
+        }
+      }
       this.closed.set(false);
       this.status.set(this.care.t("Up to date", "À jour"));
       this.error.set("");
     } catch (failure) {
-      if (generation !== this.generation || serial !== this.refreshSerial)
-        return;
-      if (failure instanceof CareError && [403, 404].includes(failure.status)) {
-        this.closed.set(true);
-        this.messages.set([]);
+      if (!this.isCurrent(session)) return;
+      if (failure instanceof CareError && [401, 403, 404].includes(failure.status)) {
+        this.closeConversation(session);
       }
-      this.status.set(
-        this.care.t("Could not refresh", "Actualisation impossible"),
-      );
+      this.status.set(this.care.t("Could not refresh", "Actualisation impossible"));
       this.error.set(this.care.error(failure));
+    } finally {
+      session.syncing = false;
     }
+  }
+
+  private async watchUpdates(session: ConversationSession): Promise<void> {
+    const signal = session.controller.signal;
+    let retryDelay = 1_000;
+    while (this.isCurrent(session)) {
+      try {
+        for await (const sequence of this.care.conversationUpdates(session.id, signal)) {
+          if (!this.isCurrent(session)) return;
+          if (sequence === "closed") {
+            this.closeConversation(session);
+            return;
+          }
+          retryDelay = 1_000;
+          session.target = Math.max(session.target, sequence);
+          if (session.cursor !== null && session.target > session.cursor) {
+            void this.refreshMessages(session);
+          } else if (!session.syncing && session.cursor === null) {
+            void this.refreshMessages(session);
+          }
+        }
+      } catch (failure) {
+        if (!this.isCurrent(session)) return;
+        if (failure instanceof CareError && [401, 403].includes(failure.status)) {
+          this.closeConversation(session);
+          this.error.set(this.care.error(failure));
+          return;
+        }
+        // During rollout, an older API can keep serving the manual refresh action.
+        if (failure instanceof CareError && failure.status === 404) return;
+      }
+      if (!this.isCurrent(session)) return;
+      await new Promise<void>((resolve) => {
+        const finish = () => {
+          signal.removeEventListener("abort", finish);
+          window.clearTimeout(timer);
+          resolve();
+        };
+        const timer = window.setTimeout(finish, retryDelay);
+        signal.addEventListener("abort", finish, { once: true });
+      });
+      retryDelay = Math.min(retryDelay * 2, 30_000);
+    }
+  }
+
+  private isCurrent(session: ConversationSession): boolean {
+    return this.session === session && this.threadId() === session.id && !session.controller.signal.aborted;
+  }
+
+  private closeConversation(session: ConversationSession): void {
+    session.controller.abort();
+    this.messages.set([]);
+    this.draft.set("");
+    this.pending = null;
+    this.hasOlder.set(false);
+    this.closed.set(true);
+    this.status.set(this.care.t("Conversation unavailable", "Conversation indisponible"));
   }
   private merge(list: CareMessage[]) {
     this.messages.update((old) => [
@@ -201,7 +296,7 @@ export class Conversation {
     ]);
   }
   async older() {
-    if (this.loadingOlder()) return;
+    if (this.loadingOlder() || this.closed()) return;
     const generation = this.generation;
     this.loadingOlder.set(true);
     try {

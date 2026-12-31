@@ -157,7 +157,56 @@ export class CareService {
       "Impossible de terminer la demande. Veuillez réessayer.",
     );
   }
-  async request<T>(path: string, method = "GET", body?: unknown): Promise<T> {
+  async *conversationUpdates(
+    id: string,
+    signal: AbortSignal,
+  ): AsyncGenerator<number | "closed"> {
+    const user = firebaseAuth.currentUser;
+    if (!user) throw new CareError(401);
+    const token = await user.getIdToken();
+    if (firebaseAuth.currentUser?.uid !== user.uid) throw new CareError(401);
+    const response = await fetch(this.base + `/threads/${encodeURIComponent(id)}/updates`, {
+      headers: { Authorization: `Bearer ${token}`, Accept: "text/event-stream" },
+      cache: "no-store",
+      signal,
+    });
+    if (!response.ok) throw new CareError(response.status);
+    if (!response.body || !response.headers.get("content-type")?.startsWith("text/event-stream")) {
+      throw new CareError(502);
+    }
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    let buffer = "";
+    try {
+      while (!signal.aborted) {
+        const { value, done } = await reader.read();
+        if (done) return;
+        const lines = (buffer + value).split("\n");
+        buffer = lines.pop() ?? "";
+        for (const line of lines) {
+          if (signal.aborted) return;
+          if (!line.startsWith("data:")) continue;
+          const payload = line.slice(5).trim();
+          if (payload === "closed") {
+            yield payload;
+            return;
+          }
+          if (/^\d+$/.test(payload) && Number.isSafeInteger(Number(payload))) {
+            yield Number(payload);
+          }
+        }
+      }
+    } finally {
+      await reader.cancel().catch(() => undefined);
+      reader.releaseLock();
+    }
+  }
+
+  async request<T>(
+    path: string,
+    method = "GET",
+    body?: unknown,
+    signal?: AbortSignal,
+  ): Promise<T> {
     const user = firebaseAuth.currentUser;
     if (!user) throw new CareError(401);
     const token = await user.getIdToken();
@@ -169,7 +218,7 @@ export class CareService {
       },
       body: body === undefined ? undefined : JSON.stringify(body),
       cache: "no-store",
-      signal: AbortSignal.timeout(30000),
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(30000)]) : AbortSignal.timeout(30000),
     });
     if (firebaseAuth.currentUser?.uid !== user.uid) throw new CareError(401);
     if (!response.ok) {
