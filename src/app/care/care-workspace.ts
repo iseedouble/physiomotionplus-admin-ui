@@ -13,6 +13,7 @@ import { RouterLink } from "@angular/router";
 import { ButtonModule } from "primeng/button";
 import { InputTextModule } from "primeng/inputtext";
 import { DialogModule } from "primeng/dialog";
+import { ToggleSwitch } from "primeng/toggleswitch";
 import { CareService, Connection, Physio, Thread } from "./care.service";
 import { Conversation } from "./conversation";
 
@@ -23,6 +24,7 @@ import { Conversation } from "./conversation";
     ButtonModule,
     InputTextModule,
     DialogModule,
+    ToggleSwitch,
     Conversation,
     RouterLink,
   ],

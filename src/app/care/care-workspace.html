@@ -26,11 +26,19 @@
     {{ notice() }}
   </p>
   } @if (care.isPhysio) {
-  <section class="surface p-5">
-    <h2 class="mb-4 text-xl font-medium">
-      {{ care.t('Your directory profile', 'Votre profil dans le répertoire') }}
+  <section class="surface p-5" aria-labelledby="directory-profile-title">
+    <h2 id="directory-profile-title" class="text-xl font-medium">
+      {{ care.t('Client directory profile', 'Profil dans le répertoire client') }}
     </h2>
-    <form class="grid gap-4 sm:grid-cols-2" (ngSubmit)="saveProfile()">
+    <p class="mt-2 text-sm text-muted">
+      {{
+        care.t(
+          'Clients see this profile when choosing a physiotherapist.',
+          'Les clients voient ce profil lorsqu’ils choisissent un physiothérapeute.'
+        )
+      }}
+    </p>
+    <form class="mt-4 grid gap-4 sm:grid-cols-2" (ngSubmit)="saveProfile()">
       <label class="space-y-2 text-sm"
         >{{ care.t('Display name', 'Nom affiché') }}<input
           pInputText
@@ -42,7 +50,7 @@
           (ngModelChange)="profileName.set($event)"
       /></label>
       <label class="space-y-2 text-sm"
-        >{{ care.t('Clinic', 'Clinique') }}<input
+        >{{ care.t('Clinic or practice name (optional)', 'Nom de la clinique ou du cabinet (facultatif)') }}<input
           pInputText
           class="block w-full"
           name="clinic"
@@ -50,23 +58,43 @@
           [ngModel]="clinic()"
           (ngModelChange)="clinic.set($event)"
       /></label>
-      <button
-        pButton
-        outlined
-        type="button"
-        [attr.aria-pressed]="discoverable()"
-        (click)="discoverable.set(!discoverable())"
-      >
-        {{ discoverable() ? care.t('Accepting connection requests', 'Accepte les
-        demandes') : care.t('Hidden from directory', 'Masqué du répertoire') }}
-      </button>
-      <button
-        pButton
-        type="submit"
-        [disabled]="busy() || !profileName().trim()"
-      >
-        {{ care.t('Save profile', 'Enregistrer le profil') }}
-      </button>
+      <div class="flex items-start justify-between gap-4 rounded-xl border border-line p-4 sm:col-span-2">
+        <div class="min-w-0">
+          <label for="directory-visibility-switch" class="text-sm font-semibold">
+            {{ care.t('Show me in the client directory', 'Afficher mon profil dans le répertoire client') }}
+          </label>
+          <p id="directory-visibility-help" class="mt-1 text-sm text-muted">
+            {{
+              care.t(
+                'When on, clients can find you and send a connection request. You approve each request.',
+                'Lorsque cette option est activée, les clients peuvent vous trouver et envoyer une demande. Vous approuvez chaque demande.'
+              )
+            }}
+          </p>
+        </div>
+        <p-toggleswitch
+          class="shrink-0"
+          inputId="directory-visibility-switch"
+          name="discoverable"
+          [ngModel]="discoverable()"
+          (ngModelChange)="discoverable.set($event)"
+          [disabled]="busy()"
+          [pt]="{ input: { 'aria-describedby': 'directory-visibility-help' } }"
+        />
+      </div>
+      <div class="flex flex-wrap items-center justify-between gap-3 sm:col-span-2">
+        <p class="text-sm text-muted">
+          {{
+            care.t(
+              'Save your profile to apply changes.',
+              'Enregistrez votre profil pour appliquer les modifications.'
+            )
+          }}
+        </p>
+        <button pButton type="submit" [disabled]="busy() || !profileName().trim()">
+          {{ care.t('Save profile', 'Enregistrer le profil') }}
+        </button>
+      </div>
     </form>
   </section>
   @if (invitationsEnabled) {
